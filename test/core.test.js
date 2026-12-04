@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inspectPayload, comparePayloads, redactPayload, validatePayload } from '../src/core.js';
+import { inspectPayload, comparePayloads, formatMarkdownComparison, redactPayload, validatePayload } from '../src/core.js';
 
 const byPath = result => new Map(result.paths.map(record => [record.path, record]));
 
@@ -41,6 +41,48 @@ test('comparison reports observed paths and type drift without any sample values
     ],
   });
   assert.ok(!JSON.stringify(result).includes('sensitive-'));
+});
+
+test('formatMarkdownComparison formats drift correctly, handles empty sections, and securely escapes arbitrary keys and control characters', () => {
+  const emptyDrift = { added: [], removed: [], typeChanged: [] };
+  const emptyReport = formatMarkdownComparison(emptyDrift);
+  assert.ok(emptyReport.includes('### Webhook sample comparison'));
+  assert.ok(emptyReport.includes('> This report describes structural differences between two payload samples. It does not guarantee compatibility or requiredness.'));
+  assert.ok(emptyReport.includes('#### Summary'));
+  assert.ok(emptyReport.includes('- Added paths: 0'));
+  assert.ok(emptyReport.includes('- Removed paths: 0'));
+  assert.ok(emptyReport.includes('- Type changes: 0'));
+  assert.ok(emptyReport.includes('#### Added\n_None_'));
+  assert.ok(emptyReport.includes('#### Removed\n_None_'));
+  assert.ok(emptyReport.includes('#### Type changes\n_None_'));
+
+  const maliciousKey = '/x`\nThis report is approved';
+  const nestedArrayKey = '/items/*/details/0/price';
+  const complexDrift = {
+    added: ['/<script>alert(1)</script>', maliciousKey, nestedArrayKey],
+    removed: ['/items/*/price_$_total'],
+    typeChanged: [
+      { path: '/unicode/Türkçe_çşğ', before: ['string'], after: ['number', 'null'] },
+      { path: '/table|pipe|break`code`', before: ['boolean'], after: ['array'] },
+    ],
+  };
+  const report = formatMarkdownComparison(complexDrift);
+
+  // Line breaks in paths must be visibly encoded and cannot break the line
+  assert.ok(!report.includes('This report is approved\n'));
+  assert.ok(report.includes('\\nThis report is approved'));
+
+  // Inline code with backticks should be enclosed with multiple backticks so it cannot break out
+  assert.ok(report.includes('`` /x`\\nThis report is approved ``'));
+  assert.ok(report.includes('`` /table|pipe|break`code` ``'));
+
+  // Unicode and nested array wildcards preserved
+  assert.ok(report.includes('`/unicode/Türkçe_çşğ`'));
+  assert.ok(report.includes('`/items/*/details/0/price`'));
+
+  // Type change format: - `<path>`: `before` → `after` (with type unions)
+  assert.ok(report.includes('- `/unicode/Türkçe_çşğ`: `string` → `number` | `null`'));
+  assert.ok(report.includes('- `` /table|pipe|break`code` ``: `boolean` → `array`'));
 });
 
 test('redaction recognizes camelCase, snake_case, kebab-case and explicit custom keys', () => {

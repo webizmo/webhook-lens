@@ -174,6 +174,87 @@ export function comparePayloads(before, after) {
   };
 }
 
+function sanitizePointer(pointer) {
+  // Replace control characters (C0 control characters and DEL) visibly
+  return String(pointer).replace(/[\x00-\x1f\x7f-\x9f]/g, (ch) => {
+    switch (ch) {
+      case '\n': return '\\n';
+      case '\r': return '\\r';
+      case '\t': return '\\t';
+      default: return `\\x${ch.charCodeAt(0).toString(16).padStart(2, '0')}`;
+    }
+  });
+}
+
+function formatInlineCode(text) {
+  // The empty JSON Pointer denotes the whole document; an empty code span is invalid.
+  const sanitized = text === '' ? '""' : sanitizePointer(text);
+  // Find the longest sequence of consecutive backticks
+  const matches = sanitized.match(/`+/g);
+  let maxBackticks = 0;
+  if (matches) {
+    for (const match of matches) {
+      if (match.length > maxBackticks) maxBackticks = match.length;
+    }
+  }
+  const delimiter = '`'.repeat(maxBackticks + 1);
+  // CommonMark requires a space if the code begins or ends with a backtick,
+  // or when using multiple backticks for delimiters
+  const needsPadding = maxBackticks > 0 || sanitized.startsWith('`') || sanitized.endsWith('`');
+  const inner = needsPadding ? ` ${sanitized} ` : sanitized;
+  return `${delimiter}${inner}${delimiter}`;
+}
+
+/** Formats structural comparison drift as an opt-in Markdown report. */
+export function formatMarkdownComparison(drift) {
+  if (!drift || typeof drift !== 'object') {
+    fail('INVALID_COMPARISON_RESULT', 'Drift comparison result must be an object.');
+  }
+  const lines = [
+    '### Webhook sample comparison',
+    '',
+    '> This report describes structural differences between two payload samples. It does not guarantee compatibility or requiredness.',
+    '',
+    '#### Summary',
+    `- Added paths: ${drift.added.length}`,
+    `- Removed paths: ${drift.removed.length}`,
+    `- Type changes: ${drift.typeChanged.length}`,
+    '',
+    '#### Added',
+  ];
+
+  if (drift.added.length === 0) {
+    lines.push('_None_');
+  } else {
+    for (const path of drift.added) {
+      lines.push(`- ${formatInlineCode(path)}`);
+    }
+  }
+
+  lines.push('', '#### Removed');
+  if (drift.removed.length === 0) {
+    lines.push('_None_');
+  } else {
+    for (const path of drift.removed) {
+      lines.push(`- ${formatInlineCode(path)}`);
+    }
+  }
+
+  lines.push('', '#### Type changes');
+  if (drift.typeChanged.length === 0) {
+    lines.push('_None_');
+  } else {
+    for (const item of drift.typeChanged) {
+      const pathCode = formatInlineCode(item.path);
+      const beforeTypes = item.before.map(t => `\`${t}\``).join(' | ');
+      const afterTypes = item.after.map(t => `\`${t}\``).join(' | ');
+      lines.push(`- ${pathCode}: ${beforeTypes} → ${afterTypes}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
 /** Best-effort masking. Review the returned fixture before sharing it. */
 export function redactPayload(value, extraKeys = []) {
   checkJson(value);
